@@ -1,0 +1,170 @@
+// scripts/check-structure.js（通用版）
+const fs = require('fs');
+const path = require('path');
+const { globSync } = require('glob');
+
+// ==================== 项目配置（每个项目自己改这里）====================
+const PROJECT_CONFIG = {
+  // 源码目录，默认 src/
+  sourceDir: 'src',
+  
+  // 测试文件匹配模式
+  testPatterns: ['**/*.test.{ts,tsx,js,jsx}', '**/__tests__/**/*'],
+  
+  // 忽略的文件（不需要测试的）
+  ignorePatterns: [
+    '**/*.d.ts',
+    '**/types/**',
+    '**/main.tsx',
+    '**/App.tsx',
+    '**/index.ts',
+  ],
+  
+  // 架构约束：哪些目录禁止反向依赖
+  dependencyRules: [
+    { from: 'utils/', forbidImportFrom: ['components/', 'pages/'] },
+    { from: 'hooks/', forbidImportFrom: ['components/', 'pages/'] },
+    { from: 'components/', forbidImportFrom: ['pages/'] },
+  ],
+  
+  // 命名规范
+  namingRules: [
+    { dir: 'hooks/', prefix: 'use', extensions: ['.ts', '.tsx'] },
+    { dir: 'components/', extension: '.tsx' },
+  ],
+  
+  // 禁止的代码模式
+  forbiddenPatterns: [
+    { pattern: /:\s*any\b/, name: 'explicit_any', fix: '将 any 替换为具体类型' },
+    { pattern: /console\.(log|warn|error)\(/, name: 'console_residue', fix: '删除调试代码', skipInTests: true },
+  ],
+};
+
+// ==================== 检查逻辑（下面不用改）====================
+
+const errors = [];
+
+function scanFile(filePath) {
+  const content = fs.readFileSync(filePath, 'utf-8');
+  const relativePath = path.relative(process.cwd(), filePath);
+
+  // 检查禁止的代码模式
+  PROJECT_CONFIG.forbiddenPatterns.forEach(({ pattern, name, fix, skipInTests }) => {
+    if (skipInTests && (relativePath.includes('.test.') || relativePath.includes('__tests__'))) {
+      return;
+    }
+    const matches = content.match(pattern);
+    if (matches) {
+      errors.push({
+        file: relativePath,
+        type: name,
+        detail: `发现 ${matches.length} 处违规`,
+        fix: fix,
+      });
+    }
+  });
+
+  // 检查架构依赖方向
+  PROJECT_CONFIG.dependencyRules.forEach(({ from, forbidImportFrom }) => {
+    if (relativePath.includes(`/${from}`)) {
+      forbidImportFrom.forEach((forbidden) => {
+        const importRegex = new RegExp(`from\\s+['"]\\.\\.\\/${forbidden.replace('/', '')}\\/`);
+        if (importRegex.test(content)) {
+          errors.push({
+            file: relativePath,
+            type: 'reverse_dependency',
+            detail: `${from} 反向依赖了 ${forbidden}`,
+            fix: `调整依赖方向，${forbidden} 不应被 ${from} 引用`,
+          });
+        }
+      });
+    }
+  });
+
+  // 检查命名规范
+  PROJECT_CONFIG.namingRules.forEach(({ dir, prefix, extension }) => {
+    if (relativePath.includes(`/${dir}`)) {
+      const basename = path.basename(relativePath, path.extname(relativePath));
+      if (prefix && !basename.startsWith(prefix)) {
+        errors.push({
+          file: relativePath,
+          type: 'bad_naming',
+          detail: `文件 "${basename}" 没有以 "${prefix}" 开头`,
+          fix: `重命名为 ${prefix}${basename}.xxx`,
+        });
+      }
+      if (extension && !relativePath.endsWith(extension)) {
+        errors.push({
+          file: relativePath,
+          type: 'wrong_extension',
+          detail: `文件必须是 ${extension}`,
+          fix: `将后缀改为 ${extension}`,
+        });
+      }
+    }
+  });
+}
+
+function checkTestCoverage() {
+  const srcFiles = globSync(`${PROJECT_CONFIG.sourceDir}/**/*.{ts,tsx,js,jsx}`, {
+    ignore: [
+      ...PROJECT_CONFIG.testPatterns,
+      ...PROJECT_CONFIG.ignorePatterns,
+    ].map(p => `${PROJECT_CONFIG.sourceDir}/${p}`),
+  });
+
+  srcFiles.forEach((file) => {
+    const dir = path.dirname(file);
+    const basename = path.basename(file, path.extname(file));
+    const ext = path.extname(file);
+    
+    // 检查同级目录是否有测试
+    const testInSameDir = globSync(`${dir}/${basename}.test.*`).length > 0;
+    // 检查 __tests__ 目录是否有测试
+    const testInTestsDir = globSync(`${PROJECT_CONFIG.sourceDir}/__tests__/${basename}.test.*`).length > 0;
+    
+    if (!testInSameDir && !testInTestsDir) {
+      errors.push({
+        file: file,
+        type: 'missing_test',
+        detail: `缺少对应的测试文件`,
+        fix: `创建 ${basename}.test${ext}，至少包含一个核心行为测试`,
+      });
+    }
+  });
+}
+
+function checkProjectStandards() {
+  if (!fs.existsSync('AGENTS.md')) {
+    errors.push({
+      file: 'AGENTS.md',
+      type: 'missing_standard',
+      detail: '缺少 AGENTS.md',
+      fix: '创建 AGENTS.md，定义项目导航和架构约束',
+    });
+  }
+}
+
+// ==================== 主流程 ====================
+
+console.log('🔍 Structure Lint: 检查项目架构约束...\n');
+
+checkProjectStandards();
+
+const files = globSync(`${PROJECT_CONFIG.sourceDir}/**/*.{ts,tsx,js,jsx}`);
+files.forEach(scanFile);
+
+checkTestCoverage();
+
+if (errors.length === 0) {
+  console.log('✅ Structure Lint: All checks passed');
+  process.exit(0);
+} else {
+  console.log(`❌ Structure Lint: 发现 ${errors.length} 个问题\n`);
+  errors.forEach((err, idx) => {
+    console.log(`${idx + 1}. [${err.type.toUpperCase()}] ${err.file}`);
+    console.log(`   详情: ${err.detail}`);
+    console.log(`   修复: ${err.fix}\n`);
+  });
+  process.exit(1);
+}

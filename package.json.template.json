@@ -1,0 +1,17 @@
+{
+  "scripts": {
+    "lint:structure": "node scripts/check-structure.js",
+    "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run lint:structure && npm run typecheck && npm run lint && npm run test"
+  },
+  "devDependencies": {
+    "glob": "^10.3.0",
+    "simple-git-hooks": "^2.9.0"
+  },
+  "simple-git-hooks": {
+    "pre-commit": "npm run check"
+  }
+}
